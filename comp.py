@@ -54,24 +54,6 @@ def get_eye_frame(face_landmarks, indices, frame_w, frame_h): #возвраща�
 def get_pupil(landmarks, frame_w, frame_h, ind): #ищет центр зрачка (н)
     return [int(landmarks[ind].x * frame_w), int(landmarks[ind].y * frame_h)]
 
-def detect_pupil(image): #ищет зрачок в глазу (д)
-    inv = cv2.bitwise_not(image)
-    kernel = np.ones((2,2),np.uint8)
-    erosion = cv2.erode(inv,kernel,iterations = 1)
-    border = 200
-    cnts = []
-    while len(cnts) == 0:
-        _,thresh1 = cv2.threshold(erosion,border,255,cv2.THRESH_BINARY)
-        cnts, _ = cv2.findContours(thresh1, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        border -= 5
-    c = max(cnts, key = cv2.contourArea)
-    (x,y),radius = cv2.minEnclosingCircle(c)
-    center = (int(x),int(y))
-    radius = int(radius)
-    cv2.circle(image,center,radius,(255,255,255),2)
-    print(center[0], center[1])
-    return center[0], center[1]
-
 def calibrate():
     left_area, right_area = [[0, 0] for i in range(4)], [[0, 0] for i in range(4)]
     for i in range(4):
@@ -97,13 +79,13 @@ def calibrate():
                     cv2.circle(frame, (left_pupil_x, left_pupil_y), 5, (0, 255, 0), -1)
 
             cv2.putText(
-                img=frame,                  # кадр, на который выводим текст
-                text=text,       # сам текст
-                org=(50, 50),               # координаты (x, y) текста на экране
-                fontFace=cv2.FONT_HERSHEY_COMPLEX,  # шрифт
-                fontScale=2,                # масштаб текста
-                color=(255, 255, 255),          # цвет текста (в формате BGR)
-                thickness=2                # толщина линий
+                img=frame,
+                text=text,
+                org=(50, 50),
+                fontFace=cv2.FONT_HERSHEY_COMPLEX,
+                fontScale=2,
+                color=(255, 255, 255),
+                thickness=2
             )
             cv2.imshow('Eye Tracker', frame)
             if cv2.waitKey(1) & 0xFF == 32:
@@ -157,11 +139,6 @@ while True: #основной цикл работы с вебкой
             screen_x = ((rel_left_x + rel_right_x)/2) * screen_w
             screen_y = ((rel_left_y + rel_right_y)/2) * screen_h
             if flag: pyautogui.moveRel(screen_x, screen_y)
-
-            # Переместим курсор
-            #screen_x = screen_w * eye_x / frame_w
-            #screen_y = screen_h * eye_y / frame_h
-            #pyautogui.moveTo(screen_x, screen_y)
 
     cv2.imshow('Eye Tracker', frame)
     if cv2.waitKey(1) & 0xFF == 32:
