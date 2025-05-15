@@ -8,6 +8,8 @@ pyautogui.FAILSAFE = False
 mp_face_mesh = mp.solutions.face_mesh
 face_mesh = mp_face_mesh.FaceMesh(refine_landmarks=True)
 flag = 1
+alpha = 0.5
+right_pupil = left_pupil = [-1, 1]
 
 screen_w, screen_h = pyautogui.size()
 cap = cv2.VideoCapture(0)
@@ -55,6 +57,7 @@ def get_pupil(landmarks, frame_w, frame_h, ind): #ищет центр зрачк
     return [int(landmarks[ind].x * frame_w), int(landmarks[ind].y * frame_h)]
 
 def calibrate():
+    global right_pupil, left_pupil
     left_area, right_area = [[0, 0] for i in range(4)], [[0, 0] for i in range(4)]
     for i in range(4):
         text = "Посмотрите в " + ("верхний " if i<2 else "нижний ") + ("правый " if (i==1 or i==2) else "левый ") + "угол и нажмите ПРОБЕЛ"
@@ -73,10 +76,12 @@ def calibrate():
                     cv2.rectangle(frame, (left_eye[0], left_eye[2]), (left_eye[1], left_eye[3]), (255, 0, 0), 1)
                     right_eye = get_eye_frame(face_landmarks, LEFT_EYE_INDICES, frame_w, frame_h)
                     cv2.rectangle(frame, (right_eye[0], right_eye[2]), (right_eye[1], right_eye[3]), (255, 0, 0), 1)
-                    right_pupil_x, right_pupil_y = get_pupil(face_landmarks.landmark, frame_w, frame_h, RIGHT_EYE_CENTER)
-                    cv2.circle(frame, (right_pupil_x, right_pupil_y), 5, (0, 255, 0), -1)
-                    left_pupil_x, left_pupil_y = get_pupil(face_landmarks.landmark, frame_w, frame_h, LEFT_EYE_CENTER)
-                    cv2.circle(frame, (left_pupil_x, left_pupil_y), 5, (0, 255, 0), -1)
+                    new_right_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, RIGHT_EYE_CENTER)
+                    right_pupil = [int(new_right_pupil[i] * alpha + right_pupil[i] * (1 - alpha if right_pupil[i]!=-1 else 0)) for i in range(2)]
+                    cv2.circle(frame, (right_pupil[0], right_pupil[1]), 5, (0, 255, 0), -1)
+                    new_left_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, LEFT_EYE_CENTER)
+                    left_pupil = [int(new_left_pupil[i] * alpha + left_pupil[i] * (1 - alpha if left_pupil[i]!=-1 else 0)) for i in range(2)]
+                    cv2.circle(frame, (left_pupil[0], left_pupil[1]), 5, (0, 255, 0), -1)
 
             cv2.putText(
                 img=frame,
@@ -89,12 +94,12 @@ def calibrate():
             )
             cv2.imshow('Eye Tracker', frame)
             if cv2.waitKey(1) & 0xFF == 32:
-                left_area[i][0] = (left_pupil_x - left_eye[0])/(left_eye[1] - left_eye[0])
-                print(left_pupil_x - left_eye[0])
-                print(left_eye[1] - left_eye[0])
-                left_area[i][1] = (left_pupil_y - left_eye[2])/(left_eye[3] - left_eye[2])
-                right_area[i][0] = (right_pupil_x - right_eye[0])/(right_eye[1] - right_eye[0])
-                right_area[i][1] = (right_pupil_y - right_eye[2])/(right_eye[3] - right_eye[2])
+                left_area[i][0] = (left_pupil[0] - left_eye[0])/(left_eye[1] - left_eye[0])
+                left_area[i][1] = (left_pupil[1] - left_eye[2])/(left_eye[3] - left_eye[2])
+                right_area[i][0] = (right_pupil[0] - right_eye[0])/(right_eye[1] - right_eye[0])
+                right_area[i][1] = (right_pupil[1] - right_eye[2])/(right_eye[3] - right_eye[2])
+                break
+            elif cv2.waitKey(1) & 0xFF == 27:
                 break
     return left_area, right_area
 
@@ -116,11 +121,12 @@ while True: #основной цикл работы с вебкой
             cv2.rectangle(frame, (left_eye[0], left_eye[2]), (left_eye[1], left_eye[3]), (255, 0, 0), 1)
             right_eye = get_eye_frame(face_landmarks, LEFT_EYE_INDICES, frame_w, frame_h)
             cv2.rectangle(frame, (right_eye[0], right_eye[2]), (right_eye[1], right_eye[3]), (255, 0, 0), 1)
-            right_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, RIGHT_EYE_CENTER)
+            new_right_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, RIGHT_EYE_CENTER)
+            right_pupil = [int(new_right_pupil[i] * alpha + right_pupil[i] * (1 - alpha if right_pupil[i]!=-1 else 0)) for i in range(2)]
             cv2.circle(frame, (right_pupil[0], right_pupil[1]), 5, (0, 255, 0), -1)
-            left_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, LEFT_EYE_CENTER)
+            new_left_pupil = get_pupil(face_landmarks.landmark, frame_w, frame_h, LEFT_EYE_CENTER)
+            left_pupil = [int(new_left_pupil[i] * alpha + left_pupil[i] * (1 - alpha if left_pupil[i]!=-1 else 0)) for i in range(2)]
             cv2.circle(frame, (left_pupil[0], left_pupil[1]), 5, (0, 255, 0), -1)
-            cv2.line(frame, (0, 0), (100, 100), (0, 0, 255), 1)
             for i in range(4):
                 cv2.line(
                     frame, 
@@ -136,9 +142,10 @@ while True: #основной цикл работы с вебкой
             rel_left_x, rel_left_y = get_relatives(left_eye, left_area, left_pupil)
             rel_right_x, rel_right_y = get_relatives(right_eye, right_area, right_pupil)
 
-            screen_x = ((rel_left_x + rel_right_x)/2) * screen_w
-            screen_y = ((rel_left_y + rel_right_y)/2) * screen_h
-            if flag: pyautogui.moveRel(screen_x, screen_y)
+            screen_x = screen_w - ((rel_left_x + rel_right_x)/2) * screen_w
+            screen_y = screen_h - ((rel_left_y + rel_right_y)/2) * screen_h
+            if flag: pyautogui.moveTo(screen_x, screen_y)
+            print(screen_w, screen_h)
 
     cv2.imshow('Eye Tracker', frame)
     if cv2.waitKey(1) & 0xFF == 32:
