@@ -33,24 +33,19 @@ while True:
         iris_x = np.mean([p.x for p in iris_points])
         iris_y = np.mean([p.y for p in iris_points])
         
-        # Преобразуем в координаты экрана с нормализацией
-        screen_x = np.interp(iris_x, [0.3, 0.7], [0, screen_w])  # 0.2-0.8 - рабочий диапазон
-        screen_y = np.interp(iris_y, [0.3, 0.5], [0, screen_h])  # 0.2-0.6 - рабочий диапазон
+        screen_x = np.interp(iris_x, [0.4, 0.6], [0, screen_w])
+        screen_y = np.interp(iris_y, [0.3, 0.5], [0, screen_h])
         
-        # Сглаживание движений
         screen_x = prev_x * (1 - alpha) + screen_x * alpha
         screen_y = prev_y * (1 - alpha) + screen_y * alpha
         prev_x, prev_y = screen_x, screen_y
         
-        # Двигаем курсор
-        pyautogui.moveRel(screen_x, screen_y)
-        
-        # Отображение зрачка (для отладки)
+        pyautogui.moveTo(screen_x, screen_y)
+
         cv2.circle(frame, 
                   (int(iris_x * frame_w), int(iris_y * frame_h)), 
                   3, (0, 255, 0), -1)
         
-        # Детект моргания
         left_eye = [landmarks[i] for i in LEFT_EYE]
         if (left_eye[0].y - left_eye[1].y) < 0.01:
             print("Click detected")
@@ -58,7 +53,7 @@ while True:
             pyautogui.sleep(0.5)
     
     cv2.imshow("Eye Mouse Controller", frame)
-    if cv2.waitKey(1) & 0xFF == 27:  # ESC для выхода
+    if cv2.waitKey(1) & 0xFF == 27:
         break
 
 cam.release()
