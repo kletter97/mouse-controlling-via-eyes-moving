@@ -1,111 +1,165 @@
 import cv2
+import pyautogui
+import mediapipe as mp
 import numpy as np
-from pynput.mouse import Controller as mouseController
-from screeninfo import get_monitors
+from ultralytics import YOLO
+from os import getenv, environ
+from dotenv import load_dotenv
+import warnings
+import absl.logging
+from urllib3.exceptions import NotOpenSSLWarning
 
-for monitor in get_monitors():
-    if monitor.is_primary:
-        screen = monitor
-screen_w = screen.width
-screen_h = screen.height
+environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+absl.logging.set_verbosity(absl.logging.ERROR)
+warnings.filterwarnings("ignore", category=NotOpenSSLWarning)
 
-k = 0.1         #скорость перемещения курсора
-alpha = 0.1     #сила сглаживания
-mode = 0        #режим (0 - мышь двигается, 1 - нет)
-xm = 0          #координата X верхнего угла квадрата глаза (синий квадрат на видео)
-ym = 0          #координата Y верхнего угла квадрата глаза (синий квадрат на видео)
-hm = 0          #длина квадрата глаза (синий квадрат на видео)
-wm = 0          #ширина квадрата глаза (синий квадрат на видео)
-head_x = 0      #координата X центра квадрата головы (зеленый квадрат на видео)
-head_y = 0      #координата Y центра квадрата головы (зеленый квадрат на видео)
-eye_x = 0       #координата X зрачка относительно головы
-eye_y = 0       #координата Y зрачка относительно головы
-track_x = 0     #координата X центра зрачка (красная вертикальная линия)
-track_y = 0     #координата Y центра зрачка (красная горизонтальная линия)
-zero_x = 0      #координата X нулевого положения зрачка (белая вертикальная линия)
-zero_y = 0      #координата Y нулевого положения зрачка (белая горизонтальная линия)
+load_dotenv()
 
-EyeCascade = cv2.CascadeClassifier('haarcascade_eye_ext.xml')
-HeadCascade = cv2.CascadeClassifier('haarcascade_frontalface_default.xml')
+pyautogui.FAILSAFE = False
 
+mp_face_mesh = mp.solutions.face_mesh
+face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True)
+yolomodel = YOLO("model.pt")
+
+alpha = float(getenv("alpha", 0.5))             # сглаживание зрачков
+beta = float(getenv("beta", 0.5))               # сглаживание прямоугольника
+gamma = float(getenv("gamma", 5))               # скорость движения мыши
+delta = float(getenv("delta", 7))               # слепая зона
+show_enabled = int(getenv('show_enabled', 1))   # демонстрация камеры
+
+right_center = left_center = [-1, -1]
+right_pupil = left_pupil = [-1, -1]
+left_eye = right_eye = [-1, -1, -1, -1]
+
+screen_w, screen_h = pyautogui.size()
+screen_x, screen_y = pyautogui.position()
 cap = cv2.VideoCapture(0)
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, screen_w)
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, screen_h)
 
-mouse = mouseController()
-(mouse_x, mouse_y) = mouse.position
+RIGHT_EYE_INDICES = [225, 224, 223, 222, 221, 189, 244, 233, 232, 231, 230, 229, 228, 31, 226, 113]
+LEFT_EYE_INDICES = [441, 442, 443, 444, 445, 342, 446, 261, 448, 449, 450, 451, 452, 453, 464, 413]
 
-def detect_pupil(image):
-    inv = cv2.bitwise_not(image)
-    kernel = np.ones((2,2),np.uint8)
-    erosion = cv2.erode(inv,kernel,iterations = 1)
-    border = 200
-    cnts = []
-    while len(cnts) == 0:
-        _,thresh1 = cv2.threshold(erosion,border,255,cv2.THRESH_BINARY)
-        cnts, _ = cv2.findContours(thresh1, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        border -= 5
-    c = max(cnts, key = cv2.contourArea)
-    (x,y),radius = cv2.minEnclosingCircle(c)
-    center = (int(x),int(y))
-    radius = int(radius)
-    cv2.circle(image,center,radius,(255,255,255),2)
-    print(center[0], center[1])
-    return center[0], center[1]
 
+def get_eye_frame(face_landmarks, indices, frame_w, frame_h):
+    """
+    Вычисляет координаты прямоугольника, окружающего глаз.
+
+    Параметры:
+        face_landmarks (NormalizedLandmarkList): Лендмарки лица из MediaPipe.
+        indices (list[int]): Индексы точек глаза.
+        frame_w (int): Ширина кадра.
+        frame_h (int): Высота кадра.
+
+    Возвращает:
+        list[int]: [x_min, x_max, y_min, y_max] — координаты ограничивающего прямоугольника.
+    """
+    eye_pts = np.array([
+        [int(face_landmarks.landmark[i].x * frame_w),
+         int(face_landmarks.landmark[i].y * frame_h)]
+        for i in indices
+    ])
+    return [np.min(eye_pts[:, 0]), np.max(eye_pts[:, 0]),
+            np.min(eye_pts[:, 1]), np.max(eye_pts[:, 1])]
+
+
+def get_pupil(frame, eye):
+    """
+    Находит координаты центра зрачка на переданном участке изображения с глазом.
+
+    Параметры:
+        frame (np.ndarray): Изображение глаза (фрейм), вырезанный из общего кадра.
+        eye (list[int]): Координаты прямоугольника глаза [x_min, x_max, y_min, y_max].
+
+    Возвращает:
+        list[float]: [x, y] — координаты центра зрачка в глобальных координатах кадра.
+                      Если зрачок не найден, возвращается [-1, -1].
+    """
+    if not (len(frame) and len(frame[0])):
+        return [-1, -1]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    for_yolo = cv2.merge([gray, gray, gray])
+    results_yolo = yolomodel.predict(for_yolo, conf=0.3)
+    if results_yolo[0].boxes and len(results_yolo[0].boxes) > 0:
+        x1, y1, x2, y2 = results_yolo[0].boxes.xyxy[0].cpu().numpy()
+        yolo_x = (x1 + x2) / 2 + eye[0]
+        yolo_y = (y1 + y2) / 2 + eye[2]
+        return [yolo_x, yolo_y]
+    return [-1, -1]
+
+
+tracking_enabled = True
 
 while True:
-    (mouse_x, mouse_y) = mouse.position
     ret, frame = cap.read()
-    frame_show = frame.copy()
-    cv2.line(frame_show, (0, int(track_y+ym)), (screen_w, int(track_y+ym)), (0,0,255), 2)
-    cv2.line(frame_show, (int(track_x+xm), 0), (int(track_x+xm), screen_h), (0,0,255), 2)
-    cv2.line(frame_show, (0, int(zero_y+head_y)), (screen_w, int(zero_y+head_y)), (255,255,255), 2)
-    cv2.line(frame_show, (int(zero_x+head_x), 0), (int(zero_x+head_x), screen_h), (255,255,255), 2)
-    if not(ret):
+    if not ret:
         break
-        
-    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    
-    eyes = EyeCascade.detectMultiScale(frame, scaleFactor=6.3, minNeighbors=7)
-    heads = HeadCascade.detectMultiScale(frame, scaleFactor=1.5, minNeighbors=4)
 
-    for (x, y, w, h) in heads:
-        if w == max(w for (x, y, w, h) in heads):
-            cv2.rectangle(frame_show, (x, y), (x+w, y+h), (0, 255, 0), 2)
-            head_x = (x+w/2)*alpha + head_x*(1-alpha)
-            head_y = (y+h/2)*alpha + head_y*(1-alpha)
-        else: cv2.rectangle(frame_show, (x, y), (x+w, y+h), (255, 255, 255), 2)
+    frame = cv2.flip(frame, 1)
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    frame_h, frame_w, _ = frame.shape
+    results = face_mesh.process(rgb_frame)
 
-    cv2.line(frame_show, (0, int(head_y)), (screen_w, int(head_y)), (0,255,0), 2)
-    cv2.line(frame_show, (int(head_x), 0), (int(head_x), screen_h), (0,255,0), 2)
+    if results.multi_face_landmarks:
+        for face_landmarks in results.multi_face_landmarks:
+            left_eye_new = get_eye_frame(face_landmarks, LEFT_EYE_INDICES, frame_w, frame_h)
+            if -1 not in left_eye_new:
+                left_eye = [
+                    int(left_eye_new[i] * beta + left_eye[i] * (1 - beta if left_eye[i] != -1 else 0))
+                    for i in range(4)
+                ]
+            cv2.rectangle(frame, (left_eye[0], left_eye[2]), (left_eye[1], left_eye[3]), (255, 0, 0), 1)
 
-    for (x, y, w, h) in eyes:
-        cv2.rectangle(frame_show, (x, y), (x+w, y+h), (255, 0, 0), 2)
-        if x < head_x and w > 0 and h > 0: (xm, ym, wm, hm) = (x, y, w, h)
+            right_eye_new = get_eye_frame(face_landmarks, RIGHT_EYE_INDICES, frame_w, frame_h)
+            if -1 not in right_eye_new:
+                right_eye = [
+                    int(right_eye_new[i] * beta + right_eye[i] * (1 - beta if right_eye[i] != -1 else 0))
+                    for i in range(4)
+                ]
+            cv2.rectangle(frame, (right_eye[0], right_eye[2]), (right_eye[1], right_eye[3]), (255, 0, 0), 1)
 
-    if len(eyes):
-        crop = frame[ym:(ym+hm), xm:(xm+wm)]
-        try: 
-            old_ex, old_ey = eye_x, eye_y
-            eye_x, eye_y = detect_pupil(crop)
-            track_x, track_y = eye_x, eye_y
-            eye_x = abs(eye_x + xm - head_x)
-            eye_y = abs(eye_y + xm - head_y)
-        except: pass
+            new_right_pupil = get_pupil(rgb_frame[right_eye[2]:right_eye[3], right_eye[0]:right_eye[1]], right_eye)
+            if -1 not in new_right_pupil:
+                right_pupil = [
+                    int(new_right_pupil[i] * alpha + right_pupil[i] * (1 - alpha if right_pupil[i] != -1 else 0))
+                    for i in range(2)
+                ]
+            cv2.circle(frame, (right_pupil[0], right_pupil[1]), 5, (0, 255, 0), -1)
 
-    if mode: mouse.position = ((mouse_x+(eye_x-zero_x)*k)*alpha + mouse_x*(1-alpha), (mouse_y+(eye_y-zero_y)*k)*alpha + mouse_y*(1-alpha))
+            new_left_pupil = get_pupil(rgb_frame[left_eye[2]:left_eye[3], left_eye[0]:left_eye[1]], left_eye)
+            if -1 not in new_left_pupil:
+                left_pupil = [
+                    int(new_left_pupil[i] * alpha + left_pupil[i] * (1 - alpha if left_pupil[i] != -1 else 0))
+                    for i in range(2)
+                ]
+            cv2.circle(frame, (left_pupil[0], left_pupil[1]), 5, (0, 255, 0), -1)
 
-    cv2.imshow('Eye Tracking', frame_show)
-    
-    pressed_key = cv2.waitKey(1)
-    if pressed_key == ord('q'):
-        break                               #закрытие программы на кнопку Q
-    if pressed_key == ord('w'):
-        mode = not mode                     #включение или выключение управления мышью глазами на кнопку W
-    if pressed_key == ord('e'):
-        zero_x = track_x + xm - head_x      #установка нулевого положения зрачка (калибровка) на кнопку E
-        zero_y = track_y + ym - head_y
+            cv2.line(frame, (left_center[0], 0), (left_center[0], frame_h), (0, 0, 255), 1)
+            cv2.line(frame, (0, left_center[1]), (frame_w, left_center[1]), (0, 0, 255), 1)
+
+            eyelids = [face_landmarks.landmark[i] for i in [145, 159, 386, 374]]
+            lips = [face_landmarks.landmark[i] for i in [13, 14]]
+
+            if abs(eyelids[0].y - eyelids[1].y) < 0.006:
+                pyautogui.click(button='left')
+            if abs(eyelids[2].y - eyelids[3].y) < 0.006:
+                pyautogui.click(button='right')
+
+            tracking_enabled = abs(lips[0].y - lips[1].y) >= 0.006
+
+            if tracking_enabled:
+                if left_center[0] != -1 and abs(left_pupil[0] - left_center[0]) > delta:
+                    screen_x += gamma * (1 if left_pupil[0] > left_center[0] else -1)
+                if left_center[1] != -1 and abs(left_pupil[1] - left_center[1]) > delta:
+                    screen_y += gamma * (1 if left_pupil[1] > left_center[1] else -1)
+                pyautogui.moveTo(screen_x, screen_y)
+
+    cv2.imshow('Eye Tracker', frame)
+    key = cv2.waitKey(1) & 0xFF
+
+    if key == 32:  # Пробел — установка центра глаз
+        left_center = left_pupil
+        right_center = right_pupil
+    elif key == 27:  # Esc — выход
+        break
 
 cap.release()
 cv2.destroyAllWindows()
